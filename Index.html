@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ticket Dashboard Pro (SLA Edition)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: 'Noto Sans', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .loading-overlay {
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255,255,255,0.95); z-index: 50;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useMemo } from 'https://esm.sh/react@18.2.0';
+        import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client';
+        import { 
+            LayoutDashboard, Users, Tags, CheckCircle, Clock, Filter, Upload, 
+            Search, BarChart3, PieChart as PieChartIcon, Activity, Menu, X,
+            ChevronLeft, ChevronRight, Calendar, FileCheck, RefreshCw, Trash2, Database, AlertTriangle, ShieldCheck
+        } from 'https://esm.sh/lucide-react@0.292.0';
+        import { 
+            BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, 
+            ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, LineChart, Line
+        } from 'https://esm.sh/recharts@2.12.7?deps=react@18.2.0,react-dom@18.2.0';
+
+        // --- Robust CSV Parser ---
+        const parseCSV = (text) => {
+            const rows = [];
+            let currentRow = [];
+            let currentVal = '';
+            let insideQuote = false;
+            
+            for (let i = 0; i < text.length; i++) {
+                const char = text[i];
+                const nextChar = text[i + 1];
+
+                if (char === '"') {
+                    if (insideQuote && nextChar === '"') {
+                        currentVal += '"';
+                        i++; 
+                    } else {
+                        insideQuote = !insideQuote;
+                    }
+                } else if (char === ',' && !insideQuote) {
+                    currentRow.push(currentVal.trim());
+                    currentVal = '';
+                } else if ((char === '\n' || char === '\r') && !insideQuote) {
+                    if (char === '\r' && nextChar === '\n') i++;
+                    if (currentRow.length > 0 || currentVal) {
+                        currentRow.push(currentVal.trim());
+                        rows.push(currentRow);
+                    }
+                    currentRow = [];
+                    currentVal = '';
+                } else {
+                    currentVal += char;
+                }
+            }
+            if (currentRow.length > 0 || currentVal) {
+                currentRow.push(currentVal.trim());
+                rows.push(currentRow);
+            }
+            return rows;
+        };
+
+        // --- Utils ---
+        const parseDate = (dateStr) => {
+            if (!dateStr) return null;
+            let timestamp = Date.parse(dateStr);
+            if (!isNaN(timestamp)) return new Date(timestamp);
+            return null;
+        };
+
+        const formatDateForInput = (date) => {
+            if (!date) return '';
+            const d = new Date(date);
+            const year = d.getFullYear();
+            const month = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        };
+
+        // --- SLA Logic ---
+        const getSLALimit = (priority) => {
+            if (!priority) return 7; // Default Low
+            const p = priority.toLowerCase();
+            if (p.includes('high')) return 3;
+            if (p.includes('medium')) return 5; // User requested 5 days
+            return 7; // Low
+        };
+
+        const calculateSLAStatus = (createdStr, closedStr, priority) => {
+            const created = parseDate(createdStr);
+            if (!created) return 'Unknown';
+
+            const closed = closedStr ? parseDate(closedStr) : new Date(); // If not closed, use NOW
+            if (!closed) return 'Unknown';
+
+            const diffTime = Math.abs(closed - created);
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
+            
+            const limit = getSLALimit(priority);
+            
+            return diffDays <= limit ? 'Met SLA' : 'Over SLA';
+        };
+
+        // --- Data Generator ---
+        const generateMockData = (count = 1200) => {
+            const owners = ["Kanwit Jongboonwattana", "Udomsak Praditsuwan", "Heng Siriwanwattana", "Toon Lomwongpaisan", "Aui Harnpanpong", "Pae Kanoklukul"];
+            const categories = ["Hardware", "Software", "Network", "Usage Guide", "Abnormal Event", "CC Terminal", "Blizzfull", "Printer", "Monitor", "System Access", "Email", "VPN"];
+            const priorities = ["High (ASAP)", "Medium (within 3 days)", "Low (within 7 days)"];
+            const data = [];
+
+            for (let i = 0; i < count; i++) {
+                const month = Math.floor(Math.random() * 12);
+                const day = Math.floor(Math.random() * 28) + 1;
+                const date = new Date(2024, month, day, 9);
+                const dateStr = date.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                
+                const owner = owners[Math.floor(Math.random() * owners.length)];
+                const status = Math.random() > 0.15 ? "Closed" : "Open"; // 85% closed
+                
+                // Simulate closing time
+                let closedStr = "";
+                const daysToClose = Math.floor(Math.random() * 10); // 0 to 9 days to close
+                if (status === "Closed") {
+                    const closedDate = new Date(date);
+                    closedDate.setDate(date.getDate() + daysToClose);
+                    closedStr = closedDate.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                }
+
+                data.push({
+                    "Created Time": dateStr,
+                    "Closed Time": closedStr,
+                    "Ticket Owner": owner,
+                    "Status": status,
+                    "Category": categories[Math.floor(Math.random() * categories.length)],
+                    "Priority": priorities[Math.floor(Math.random() * priorities.length)],
+                    "Ticket Id": (25000 + i).toString(),
+                    "Closed By": status === "Closed" ? owner : "-"
+                });
+            }
+            return data.sort((a, b) => new Date(a["Created Time"]) - new Date(b["Created Time"]));
+        };
+
+        const INITIAL_MOCK_DATA = generateMockData();
+        const COLORS = ['#6366f1', '#ec4899', '#8b5cf6', '#14b8a6', '#f59e0b', '#ef4444', '#10b981', '#3b82f6', '#f43f5e', '#84cc16'];
+
+        const StatCard = ({ title, value, subValue, icon, color }) => (
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 relative overflow-hidden group hover:shadow-md transition">
+                <div className="flex justify-between items-start">
+                    <div>
+                        <p className="text-slate-500 text-sm font-medium mb-1">{title}</p>
+                        <h4 className="text-3xl font-bold text-slate-800">{value}</h4>
+                        {subValue && <p className="text-indigo-500 text-xs font-semibold mt-1 flex items-center gap-1">{subValue}</p>}
+                    </div>
+                    <div className={`p-3 rounded-xl shadow-lg ${color} transform group-hover:scale-110 transition duration-300`}>{icon}</div>
+                </div>
+            </div>
+        );
+
+        const App = () => {
+            const [data, setData] = useState(INITIAL_MOCK_DATA);
+            const [isLoading, setIsLoading] = useState(false);
+            const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+            const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+            const [uploadStats, setUploadStats] = useState({ 
+                totalLoaded: INITIAL_MOCK_DATA.length, 
+                dateRangeMsg: 'Mock Data Preview' 
+            });
+            
+            const [filters, setFilters] = useState({
+                owner: 'All',
+                category: 'All',
+                status: 'All',
+                sla: 'All',
+                startDate: '',
+                endDate: ''
+            });
+
+            const [currentPage, setCurrentPage] = useState(1);
+            const itemsPerPage = 10;
+
+            const handleFileUpload = (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+                
+                setIsLoading(true);
+                setTimeout(() => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                        const text = e.target.result;
+                        const rows = parseCSV(text);
+                        
+                        let minDate = new Date('2099-01-01');
+                        let maxDate = new Date('2000-01-01');
+                        let validDateCount = 0;
+
+                        // Header row is index 0
+                        const newData = rows.slice(1).map(values => {
+                            if (values.length < 5) return null;
+                            
+                            const row = {};
+                            // Map columns based on "Ticket report 2024" standard structure
+                            // 0: Created Time, 1: Closed Time, 2: Id, 3: Owner, 5: Priority, 6: Status, 7: Category, 8: Modified By
+                            row['Created Time'] = values[0]; 
+                            row['Closed Time'] = values[1]; // Index 1 is Closed Time
+                            row['Ticket Id'] = values[2];    
+                            row['Ticket Owner'] = values[3]; 
+                            row['Priority'] = values[5];     
+                            row['Status'] = values[6];       
+                            row['Category'] = values[7];     
+                            row['Closed By'] = values[8]; 
+
+                            // Date Tracking
+                            const d = parseDate(row['Created Time']);
+                            if (d) {
+                                if (d < minDate) minDate = d;
+                                if (d > maxDate) maxDate = d;
+                                validDateCount++;
+                            }
+                            return row;
+                        }).filter(Boolean);
+
+                        setData(newData);
+                        
+                        if (validDateCount > 0) {
+                            setFilters(prev => ({
+                                ...prev,
+                                startDate: formatDateForInput(minDate),
+                                endDate: formatDateForInput(maxDate)
+                            }));
+                            setUploadStats({
+                                totalLoaded: newData.length,
+                                dateRangeMsg: `Data Range: ${formatDateForInput(minDate)} to ${formatDateForInput(maxDate)}`
+                            });
+                        } else {
+                             setFilters(prev => ({ ...prev, startDate: '', endDate: '' }));
+                             setUploadStats({
+                                totalLoaded: newData.length,
+                                dateRangeMsg: 'Showing All Data (No Dates Found)'
+                            });
+                        }
+                        
+                        setCurrentPage(1);
+                        setIsLoading(false);
+                    };
+                    reader.readAsText(file);
+                }, 500);
+            };
+
+            // --- Enriched Data with SLA ---
+            const enrichedData = useMemo(() => {
+                return data.map(item => ({
+                    ...item,
+                    slaStatus: calculateSLAStatus(item['Created Time'], item['Closed Time'], item['Priority'])
+                }));
+            }, [data]);
+
+            const uniqueOwners = useMemo(() => [...new Set(data.map(d => d['Ticket Owner']).filter(Boolean))].sort(), [data]);
+            const uniqueCategories = useMemo(() => [...new Set(data.map(d => d['Category']).filter(Boolean))].sort(), [data]);
+            const uniqueStatuses = useMemo(() => [...new Set(data.map(d => d['Status']).filter(Boolean))].sort(), [data]);
+
+            const filteredData = useMemo(() => {
+                const start = filters.startDate ? new Date(filters.startDate) : null;
+                const end = filters.endDate ? new Date(filters.endDate) : null;
+                if (end) end.setHours(23, 59, 59, 999);
+
+                return enrichedData.filter(item => {
+                    const itemDate = parseDate(item['Created Time']);
+                    const matchesDate = (!start || (itemDate && itemDate >= start)) && 
+                                      (!end || (itemDate && itemDate <= end));
+
+                    return (
+                        matchesDate &&
+                        (filters.owner === 'All' || item['Ticket Owner'] === filters.owner || item['Closed By'] === filters.owner) &&
+                        (filters.category === 'All' || item['Category'] === filters.category) &&
+                        (filters.status === 'All' || item['Status'] === filters.status) &&
+                        (filters.sla === 'All' || item.slaStatus === filters.sla)
+                    );
+                });
+            }, [enrichedData, filters]);
+
+            useEffect(() => { setCurrentPage(1); }, [filters]);
+
+            const totalPages = Math.ceil(filteredData.length / itemsPerPage);
+            const currentTableData = useMemo(() => {
+                const start = (currentPage - 1) * itemsPerPage;
+                return filteredData.slice(start, start + itemsPerPage);
+            }, [currentPage, filteredData]);
+
+            // --- Stats Calculation ---
+            const stats = useMemo(() => {
+                const total = filteredData.length;
+                const closed = filteredData.filter(d => d['Status'] === 'Closed').length;
+                const open = total - closed;
+                const completionRate = total > 0 ? ((closed / total) * 100).toFixed(1) : 0;
+                
+                const metSLA = filteredData.filter(d => d.slaStatus === 'Met SLA').length;
+                const slaRate = total > 0 ? ((metSLA / total) * 100).toFixed(1) : 0;
+
+                return { total, closed, open, completionRate, metSLA, slaRate };
+            }, [filteredData]);
+
+            const ownerData = useMemo(() => {
+                const map = {};
+                filteredData.forEach(d => {
+                    const owner = d['Ticket Owner'] || 'Unknown';
+                    if (!map[owner]) map[owner] = { name: owner, Total: 0, Closed: 0, Open: 0 };
+                    map[owner].Total += 1;
+                    if (d['Status'] === 'Closed') map[owner].Closed += 1;
+                    else map[owner].Open += 1;
+                });
+                return Object.values(map).sort((a, b) => b.Total - a.Total).slice(0, 12);
+            }, [filteredData]);
+
+            const categoryData = useMemo(() => {
+                const map = {};
+                filteredData.forEach(d => {
+                    const cat = d['Category'] || 'Other';
+                    if (!map[cat]) map[cat] = 0;
+                    map[cat] += 1;
+                });
+                return Object.keys(map)
+                    .map(k => ({ name: k, value: map[k] }))
+                    .sort((a,b) => b.value - a.value)
+                    .slice(0, 10);
+            }, [filteredData]);
+
+            const trendData = useMemo(() => {
+                const map = {};
+                const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                
+                filteredData.forEach(d => {
+                    const date = parseDate(d['Created Time']);
+                    if (date) {
+                        const key = `${months[date.getMonth()]}`;
+                        if (!map[key]) map[key] = { name: key, Tickets: 0, index: date.getMonth() };
+                        map[key].Tickets += 1;
+                    }
+                });
+                months.forEach((m, i) => {
+                     if (!map[m]) map[m] = { name: m, Tickets: 0, index: i };
+                });
+                return Object.values(map).sort((a, b) => a.index - b.index);
+            }, [filteredData]);
+
+            return (
+                <div className="flex h-screen overflow-hidden bg-slate-50">
+                    {isLoading && (
+                        <div className="loading-overlay">
+                            <RefreshCw className="animate-spin text-indigo-600 w-16 h-16 mb-6" />
+                            <p className="text-xl font-bold text-slate-800">Processing Data...</p>
+                            <p className="text-md text-slate-500 mt-2">Calculating SLA and generating charts</p>
+                        </div>
+                    )}
+                    
+                    {/* Sidebar */}
+                    <aside className={`${isSidebarOpen ? 'w-80' : 'w-20'} hidden md:flex flex-col transition-all duration-300 bg-slate-900 text-white shadow-xl z-20`}>
+                        <div className="p-4 flex items-center justify-between border-b border-slate-700">
+                            {isSidebarOpen && (
+                                <div className="flex items-center gap-2 font-bold text-xl text-indigo-400">
+                                    <LayoutDashboard size={24} />
+                                    <span>Ticket Pro</span>
+                                </div>
+                            )}
+                            <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-1.5 rounded hover:bg-slate-700 transition">
+                                {isSidebarOpen ? <X size={20} /> : <Menu size={20} className="mx-auto" />}
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto py-6 px-3 space-y-6">
+                            <div className={`${!isSidebarOpen && 'hidden'}`}>
+                                <h3 className="text-xs uppercase text-slate-400 font-semibold mb-4 px-2 flex items-center gap-2">
+                                    <Calendar size={14} /> Date Range
+                                </h3>
+                                
+                                <div className="bg-slate-800 p-3 rounded-lg mb-4 border border-slate-700 space-y-3">
+                                    <input type="date" value={filters.startDate} onChange={(e) => setFilters({...filters, startDate: e.target.value})} className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1.5 text-sm text-white" />
+                                    <input type="date" value={filters.endDate} onChange={(e) => setFilters({...filters, endDate: e.target.value})} className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1.5 text-sm text-white" />
+                                    <button onClick={() => setFilters({...filters, startDate: '', endDate: ''})} className="w-full flex items-center justify-center gap-2 text-xs bg-slate-600 hover:bg-slate-500 text-white py-1.5 rounded transition">
+                                        <Trash2 size={12} /> Clear Date
+                                    </button>
+                                </div>
+
+                                <h3 className="text-xs uppercase text-slate-400 font-semibold mb-4 px-2 flex items-center gap-2">
+                                    <Filter size={14} /> Filters
+                                </h3>
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="text-xs text-slate-400 block mb-1">SLA Status</label>
+                                        <select value={filters.sla} onChange={(e) => setFilters({...filters, sla: e.target.value})} className="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200">
+                                            <option value="All">All</option>
+                                            <option value="Met SLA">Met SLA (On Time)</option>
+                                            <option value="Over SLA">Over SLA (Late)</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="text-xs text-slate-400 block mb-1">Owner</label>
+                                        <select value={filters.owner} onChange={(e) => setFilters({...filters, owner: e.target.value})} className="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200">
+                                            <option value="All">All Owners</option>
+                                            {uniqueOwners.map(o => <option key={o} value={o}>{o}</option>)}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="text-xs text-slate-400 block mb-1">Category</label>
+                                        <select value={filters.category} onChange={(e) => setFilters({...filters, category: e.target.value})} className="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200">
+                                            <option value="All">All Categories</option>
+                                            {uniqueCategories.map(c => <option key={c} value={c}>{c}</option>)}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="text-xs text-slate-400 block mb-1">Status</label>
+                                        <select value={filters.status} onChange={(e) => setFilters({...filters, status: e.target.value})} className="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-200">
+                                            <option value="All">All Statuses</option>
+                                            {uniqueStatuses.map(s => <option key={s} value={s}>{s}</option>)}
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="p-4 border-t border-slate-700 bg-slate-800/50">
+                            <label className="flex items-center gap-3 cursor-pointer group hover:bg-slate-700/50 p-2 rounded-lg transition">
+                                <div className="p-2 bg-indigo-600 rounded-lg group-hover:bg-indigo-500 transition shadow-lg shadow-indigo-500/30">
+                                    <Upload size={20} />
+                                </div>
+                                {isSidebarOpen && (
+                                    <div className="text-sm overflow-hidden">
+                                        <p className="font-medium text-slate-200">Upload CSV</p>
+                                        <p className="text-xs text-slate-400 whitespace-nowrap">Supports Ticket report 2024</p>
+                                    </div>
+                                )}
+                                <input type="file" accept=".csv" className="hidden" onChange={handleFileUpload} />
+                            </label>
+                        </div>
+                    </aside>
+
+                    {/* Main Content */}
+                    <main className="flex-1 overflow-y-auto flex flex-col relative bg-slate-50">
+                        {/* Mobile Header */}
+                        <div className="md:hidden bg-white shadow-sm p-4 flex justify-between items-center z-30 sticky top-0">
+                            <span className="font-bold text-lg text-indigo-600 flex items-center gap-2"><LayoutDashboard size={20} /> Dashboard</span>
+                            <button onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="p-2 bg-slate-100 rounded"><Menu size={20} /></button>
+                        </div>
+
+                        {/* Mobile Menu */}
+                        {mobileMenuOpen && (
+                            <div className="md:hidden absolute top-16 left-0 right-0 bg-white shadow-xl z-20 p-4 border-b space-y-3">
+                                <p className="font-bold text-slate-500">Filters</p>
+                                <select value={filters.sla} onChange={(e) => setFilters({...filters, sla: e.target.value})} className="w-full p-2 border rounded"><option value="All">SLA: All</option><option value="Met SLA">Met SLA</option><option value="Over SLA">Over SLA</option></select>
+                                <select value={filters.owner} onChange={(e) => setFilters({...filters, owner: e.target.value})} className="w-full p-2 border rounded"><option value="All">Owner: All</option>{uniqueOwners.map(o => <option key={o} value={o}>{o}</option>)}</select>
+                            </div>
+                        )}
+
+                        <div className="p-6 md:p-8 max-w-[1600px] mx-auto w-full">
+                            <header className="mb-6 flex flex-col md:flex-row md:justify-between md:items-end gap-4">
+                                <div>
+                                    <h1 className="text-3xl font-bold text-slate-800 mb-2">2024 Ticket Overview</h1>
+                                    <div className="flex flex-wrap items-center gap-3 text-sm text-slate-500">
+                                        {filters.startDate ? (
+                                            <span className="flex items-center gap-1"><Calendar size={14}/> {new Date(filters.startDate).toLocaleDateString()} - {new Date(filters.endDate).toLocaleDateString()}</span>
+                                        ) : (
+                                            <span className="flex items-center gap-1 text-indigo-600"><Calendar size={14}/> Showing All Available Data</span>
+                                        )}
+                                        <span className="flex items-center gap-1 text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100 font-medium">
+                                            <Database size={14}/> Loaded: {uploadStats.totalLoaded.toLocaleString()} Rows
+                                        </span>
+                                    </div>
+                                </div>
+                            </header>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                                <StatCard title="Total Tickets" value={stats.total.toLocaleString()} subValue="Records" icon={<LayoutDashboard size={24} className="text-white" />} color="bg-gradient-to-br from-indigo-500 to-purple-600" />
+                                <StatCard title="Closed" value={stats.closed.toLocaleString()} subValue={`${stats.completionRate}% Completion`} icon={<CheckCircle size={24} className="text-white" />} color="bg-gradient-to-br from-emerald-400 to-teal-600" />
+                                <StatCard title="Open" value={stats.open.toLocaleString()} icon={<Clock size={24} className="text-white" />} color="bg-gradient-to-br from-amber-400 to-orange-500" />
+                                <StatCard title="SLA Compliance" value={`${stats.slaRate}%`} subValue={`${stats.metSLA.toLocaleString()} Met SLA`} icon={<ShieldCheck size={24} className="text-white" />} color="bg-gradient-to-br from-blue-500 to-cyan-600" />
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+                                {/* Monthly Trend */}
+                                <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+                                    <h3 className="text-lg font-bold text-slate-700 mb-6 flex items-center gap-2"><Activity size={20} className="text-blue-500" /> Monthly Trend</h3>
+                                    <div className="h-80 w-full">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                            <LineChart data={trendData}>
+                                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} />
+                                                <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} />
+                                                <Tooltip />
+                                                <Line type="monotone" dataKey="Tickets" stroke="#3b82f6" strokeWidth={3} dot={{r: 4, fill: '#3b82f6'}} />
+                                            </LineChart>
+                                        </ResponsiveContainer>
+                                    </div>
+                                </div>
+
+                                {/* Top Performers */}
+                                <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+                                    <h3 className="text-lg font-bold text-slate-700 mb-6 flex items-center gap-2"><BarChart3 size={20} className="text-indigo-500" /> Top Performers (Most Tickets)</h3>
+                                    <div className="h-80 w-full">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                            <BarChart data={ownerData} margin={{ top: 20, right: 30, left: 0, bottom: 50 }}>
+                                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 10}} interval={0} angle={-20} textAnchor="end" height={60} />
+                                                <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748b', fontSize: 12}} />
+                                                <Tooltip cursor={{fill: '#f1f5f9'}} />
+                                                <Legend wrapperStyle={{paddingTop: '20px'}}/>
+                                                <Bar dataKey="Closed" stackId="a" fill="#10b981" radius={[0, 0, 4, 4]} name="Closed" />
+                                                <Bar dataKey="Open" stackId="a" fill="#f59e0b" radius={[4, 4, 0, 0]} name="Open" />
+                                            </BarChart>
+                                        </ResponsiveContainer>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Category Pie */}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                                <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+                                    <h3 className="text-lg font-bold text-slate-700 mb-6 flex items-center gap-2"><PieChartIcon size={20} className="text-pink-500" /> Top 10 Categories</h3>
+                                    <div className="h-64 w-full flex">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                            <PieChart>
+                                                <Pie data={categoryData} cx="50%" cy="50%" innerRadius={50} outerRadius={80} paddingAngle={2} dataKey="value">
+                                                    {categoryData.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />)}
+                                                </Pie>
+                                                <Tooltip />
+                                                <Legend layout="vertical" verticalAlign="middle" align="right" />
+                                            </PieChart>
+                                        </ResponsiveContainer>
+                                    </div>
+                                </div>
+                                <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+                                    <h3 className="text-lg font-bold text-slate-700 mb-4">Workload Status</h3>
+                                    <div className="space-y-4 overflow-y-auto h-56 pr-2">
+                                        {ownerData.map((o, idx) => (
+                                            <div key={idx} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
+                                                <div className="flex items-center gap-3">
+                                                    <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600 font-bold text-xs">
+                                                        {o.name.substring(0,2).toUpperCase()}
+                                                    </div>
+                                                    <div>
+                                                        <p className="font-medium text-slate-700 text-sm">{o.name}</p>
+                                                        <p className="text-xs text-slate-400">Total: {o.Total}</p>
+                                                    </div>
+                                                </div>
+                                                <div className="text-right">
+                                                    <span className="text-emerald-600 font-bold text-sm">{o.Closed}</span>
+                                                    <span className="text-slate-300 mx-1">/</span>
+                                                    <span className="text-amber-500 font-bold text-sm">{o.Open}</span>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Table */}
+                            <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+                                <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+                                    <h3 className="text-lg font-bold text-slate-700">Ticket Details</h3>
+                                    <span className="text-sm text-slate-500 bg-white px-3 py-1 rounded-full border border-slate-200">
+                                        Showing {currentTableData.length} of {filteredData.length}
+                                    </span>
+                                </div>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-sm text-slate-600">
+                                        <thead className="bg-slate-50 text-xs uppercase font-semibold text-slate-500">
+                                            <tr>
+                                                <th className="p-4 w-20">ID</th>
+                                                <th className="p-4 w-32">Created</th>
+                                                <th className="p-4 w-32">Closed</th>
+                                                <th className="p-4">Owner</th>
+                                                <th className="p-4">Category</th>
+                                                <th className="p-4">Priority</th>
+                                                <th className="p-4">SLA</th>
+                                                <th className="p-4">Status</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {currentTableData.map((row, index) => (
+                                                <tr key={index} className="hover:bg-slate-50 transition">
+                                                    <td className="p-4 font-medium text-indigo-600">#{row['Ticket Id']}</td>
+                                                    <td className="p-4 text-slate-500 whitespace-nowrap">{row['Created Time']}</td>
+                                                    <td className="p-4 text-slate-500 whitespace-nowrap">{row['Closed Time'] || '-'}</td>
+                                                    <td className="p-4 font-medium text-slate-800">{row['Ticket Owner']}</td>
+                                                    <td className="p-4"><span className="px-2 py-1 rounded-full bg-slate-100 text-xs border border-slate-200 whitespace-nowrap">{row['Category']}</span></td>
+                                                    <td className="p-4">
+                                                        <span className={`flex items-center gap-1 ${row['Priority'].toLowerCase().includes('high') ? 'text-red-600 font-semibold' : row['Priority'].toLowerCase().includes('medium') ? 'text-orange-500' : 'text-slate-500'}`}>
+                                                            {row['Priority'].split(' ')[0]}
+                                                        </span>
+                                                    </td>
+                                                    <td className="p-4">
+                                                        {row.slaStatus === 'Met SLA' ? (
+                                                            <span className="flex items-center gap-1 text-emerald-600 bg-emerald-50 px-2 py-1 rounded text-xs font-semibold w-fit border border-emerald-100">
+                                                                <CheckCircle size={12}/> Met
+                                                            </span>
+                                                        ) : row.slaStatus === 'Over SLA' ? (
+                                                            <span className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded text-xs font-semibold w-fit border border-red-100">
+                                                                <AlertTriangle size={12}/> Over
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-slate-400">-</span>
+                                                        )}
+                                                    </td>
+                                                    <td className="p-4"><span className={`px-2 py-1 rounded text-xs font-semibold ${row['Status'] === 'Closed' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{row['Status']}</span></td>
+                                                </tr>
+                                            ))}
+                                            {currentTableData.length === 0 && <tr><td colSpan="8" className="p-8 text-center text-slate-400">No tickets found match your filters.</td></tr>}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-between items-center">
+                                    <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage === 1} className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-50 transition"><ChevronLeft size={16} /> Previous</button>
+                                    <span className="text-sm font-medium text-slate-600">Page {currentPage} / {Math.max(1, totalPages)}</span>
+                                    <button onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages || totalPages === 0} className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-50 transition">Next <ChevronRight size={16} /></button>
+                                </div>
+                            </div>
+                        </div>
+                    </main>
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
